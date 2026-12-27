@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/utils/logger"
@@ -39,7 +40,11 @@ func resolveS3Path(ctx context.Context, s3Path string) (s3PathMapping, error) {
 	}
 	defer resp.Body.Close()
 
-	localPath := filepath.Join(s3LocalPath(), path.Base(key))
+	dir := s3LocalPath(bucket, key)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return s3PathMapping{}, fmt.Errorf("failed to create folder for %s: %s", s3Path, err)
+	}
+	localPath := filepath.Join(dir, path.Base(key))
 	file, err := os.Create(localPath)
 	if err != nil {
 		return s3PathMapping{}, fmt.Errorf("failed to create local file for %s: %s", s3Path, err)
@@ -68,9 +73,33 @@ func parseS3URI(uri string) (bucket, key string, err error) {
 	return parts[0], parts[1], nil
 }
 
-// s3LocalPath is the temp dir that holds downloaded s3:// flag files for this process.
-func s3LocalPath() string {
-	return os.TempDir()
+// s3LocalPath is the per-job folder, under the current directory, for s3:// files.
+func s3LocalPath(bucket, key string) string {
+	// Cleaning against "/" stops ".." in a key from leaving the folder.
+	dir := path.Dir(path.Clean("/" + key))
+	return filepath.Join("olake-s3", bucket, filepath.FromSlash(dir))
+}
+
+// removeOldOutputs deletes results left by an earlier run of the same job.
+func removeOldOutputs(flagPaths []*string) error {
+	names := []string{"streams.json", "available_streams.json", "selected_streams.json", "state.json",
+		"difference_streams.json", "difference_available_streams.json", "difference_selected_streams.json"}
+	for _, flagPath := range flagPaths {
+		if !isS3Path(*flagPath) {
+			continue
+		}
+		bucket, key, err := parseS3URI(*flagPath)
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			err := os.Remove(filepath.Join(s3LocalPath(bucket, key), name))
+			if err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("failed to remove old %s: %s", name, err)
+			}
+		}
+	}
+	return nil
 }
 
 // isS3Path returns true if the path is an S3 URI.
@@ -102,6 +131,10 @@ func ResolveS3Paths(ctx context.Context, flagPaths []*string, telemetryFiles []*
 	applyConfigFolder(configFolder, flagPaths, telemetryFiles)
 
 	if err := s3util.Init(ctx); err != nil {
+		return err
+	}
+
+	if err := removeOldOutputs(flagPaths); err != nil {
 		return err
 	}
 
@@ -166,4 +199,17 @@ func FinalizeS3Upload(ctx context.Context, noSave bool) error {
 		logger.Infof("uploaded %s to s3://%s/%s", file.name, s3util.JobBucket, s3Key)
 	}
 	return nil
+}
+
+// UploadS3Log uploads this run's log file to the job's S3 folder.
+func UploadS3Log(noSave bool) {
+	if noSave || s3util.JobBucket == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	key := path.Join(s3util.JobPrefix, "logs", filepath.Base(filepath.Dir(logger.LogFilePath)), "olake.log")
+	if err := s3util.UploadFileToS3(ctx, logger.LogFilePath, s3util.JobBucket, key); err != nil {
+		logger.Warnf("failed to upload log: %s", err)
+	}
 }

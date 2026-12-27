@@ -28,6 +28,7 @@ import (
 )
 
 var logger zerolog.Logger
+var LogFilePath string
 
 // Info writes record into os.stdout with log level INFO
 func Info(v ...interface{}) {
@@ -213,16 +214,14 @@ func Init(s3Mode bool) {
 		currentTimestamp.Year(), currentTimestamp.Month(), currentTimestamp.Day(),
 		currentTimestamp.Hour(), currentTimestamp.Minute(), currentTimestamp.Second())
 
-	// Configure rotating file logs
-	var rotatingFile *lumberjack.Logger
-	if !s3Mode {
-		rotatingFile = &lumberjack.Logger{
-			Filename:   fmt.Sprintf("%s/logs/sync_%s/olake.log", viper.GetString(constants.ConfigFolder), timestamp),
-			MaxSize:    100, // Max size in MB
-			MaxBackups: 5,   // Number of old log files to retain
-			MaxAge:     30,  // Days to retain old log files
-			Compress:   true,
-		}
+	// Configure rotating file logs, in S3 mode too
+	LogFilePath = fmt.Sprintf("%s/logs/sync_%s/olake.log", viper.GetString(constants.ConfigFolder), timestamp)
+	rotatingFile := &lumberjack.Logger{
+		Filename:   LogFilePath,
+		MaxSize:    100, // Max size in MB
+		MaxBackups: 5,   // Number of old log files to retain
+		MaxAge:     30,  // Days to retain old log files
+		Compress:   true,
 	}
 
 	zerolog.TimestampFunc = func() time.Time { return time.Now().UTC() }
@@ -269,7 +268,7 @@ func Init(s3Mode bool) {
 	if s3Mode {
 		// S3 jobs capture stdout; JSON matches olake.log format.
 		var seq uint64
-		logger = zerolog.New(os.Stdout).Hook(zerolog.HookFunc(func(e *zerolog.Event, _ zerolog.Level, _ string) {
+		logger = zerolog.New(zerolog.MultiLevelWriter(os.Stdout, rotatingFile)).Hook(zerolog.HookFunc(func(e *zerolog.Event, _ zerolog.Level, _ string) {
 			e.Uint64("seq", atomic.AddUint64(&seq, 1))
 		})).With().Timestamp().Logger()
 		return

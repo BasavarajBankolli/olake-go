@@ -3,7 +3,9 @@ package utils_test
 
 import (
 	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -158,7 +160,7 @@ func TestResolveS3Paths(t *testing.T) {
 			configFolder:  "{folder}/run/",
 			flagPaths:     []string{"s3://scheduled/old-hash/config.json", "not-set"},
 			telemetry:     []string{"/mnt/config/old-hash/telemetry.json"},
-			wantPaths:     []string{"{tmp}/config.json", "not-set"},
+			wantPaths:     []string{"{tmp}/run/config.json", "not-set"},
 			wantTelemetry: []string{"{folder}/run/telemetry.json"},
 			wantFiles:     map[string]string{"config.json": `{"host":"db"}`},
 			wantJobFolder: "{folder}/run",
@@ -191,8 +193,8 @@ func TestResolveS3Paths(t *testing.T) {
 				t.Setenv(constants.EnvStorageMode, "")
 			}
 			folder.put(t, tc.objects)
-			tmp := t.TempDir()
-			t.Setenv("TMPDIR", tmp)
+			t.Chdir(t.TempDir())
+			tmp := path.Join("olake-s3", folder.bucket, folder.prefix)
 			paths := strings.NewReplacer("{folder}", folder.uri(), "{tmp}", tmp)
 			t.Setenv(constants.EnvS3ConfigFolder, paths.Replace(tc.configFolder))
 			flagPaths, telemetry := make([]*string, len(tc.flagPaths)), make([]*string, len(tc.telemetry))
@@ -210,19 +212,24 @@ func TestResolveS3Paths(t *testing.T) {
 			}
 			require.NoError(t, err)
 			for i, want := range tc.wantPaths {
-				require.Equal(t, paths.Replace(want), *flagPaths[i])
+				require.Equal(t, paths.Replace(want), filepath.ToSlash(*flagPaths[i]))
 			}
 			for i, want := range tc.wantTelemetry {
-				require.Equal(t, paths.Replace(want), *telemetry[i])
+				require.Equal(t, paths.Replace(want), filepath.ToSlash(*telemetry[i]))
 			}
-			entries, err := os.ReadDir(tmp)
-			require.NoError(t, err)
 			gotFiles := map[string]string{}
-			for _, entry := range entries {
-				body, err := os.ReadFile(filepath.Join(tmp, entry.Name()))
-				require.NoError(t, err)
+			err = filepath.WalkDir("olake-s3", func(file string, entry fs.DirEntry, err error) error {
+				if os.IsNotExist(err) {
+					return nil // nothing was downloaded
+				}
+				if err != nil || entry.IsDir() {
+					return err
+				}
+				body, err := os.ReadFile(file)
 				gotFiles[entry.Name()] = string(body)
-			}
+				return err
+			})
+			require.NoError(t, err)
 			require.Equal(t, tc.wantFiles, gotFiles)
 			require.Equal(t, paths.Replace(tc.wantJobFolder), jobFolder())
 		})

@@ -340,3 +340,8 @@ func executedCommand() string {
 	}
 	return cmd.Name()
 }
+
+// UploadLog uploads the run's log in S3 mode.
+func UploadLog() {
+	utils.UploadS3Log(noSave)
+}

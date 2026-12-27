@@ -18,8 +18,11 @@ func RegisterDriver(driver abstract.DriverInterface) {
 	err := protocol.CreateRootCommand(true, driver).Execute()
 	if err != nil {
 		protocol.ReportFailure(err)
-		logger.Fatal(err)
+		logger.Error(err)
+		protocol.UploadLog()
+		os.Exit(1)
 	}
 
+	protocol.UploadLog()
 	os.Exit(0)
 }
